@@ -1,0 +1,216 @@
+name: Build & publish artcraft-launcher-repo
+
+on:
+  schedule:
+    - cron: '03 */4 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Paksa build ulang meskipun versi sudah sama'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: artcraft-launcher-repo
+  cancel-in-progress: false
+
+env:
+  REPO_NAME: artcraft-launcher-repo
+  PKG_NAME: artcraft-launcher-bin
+  RELEASE_TAG: repo
+  UPSTREAM: storytold/craft-launcher
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout branch main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Cek versi rilis stable upstream
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FORCE_BUILD: ${{ inputs.force || false }}
+        run: |
+          set -euo pipefail
+          gh api "repos/${UPSTREAM}/releases?per_page=20" | jq '
+            [ .[]
+              | select(.draft == false and .prerelease == false)
+              | select([.assets[].name | select(test("^artcraft-launcher-.*-linux-x86_64[.]tar[.]gz$"))] | length > 0)
+            ] | first // empty
+          ' > latest.json
+          if [[ ! -s latest.json || "$(cat latest.json)" == "null" ]]; then
+            echo "::error::Tidak ditemukan rilis stable artcraft-launcher"
+            exit 1
+          fi
+          tag=$(jq -r '.tag_name' latest.json)
+          asset=$(jq -r '[.assets[].name | select(test("^artcraft-launcher-.*-linux-x86_64[.]tar[.]gz$"))] | first' latest.json)
+          version=$(printf '%s' "$asset" | sed -E 's/^artcraft-launcher-(.*)-linux-x86_64\.tar\.gz$/\1/')
+          url="https://github.com/${UPSTREAM}/releases/download/${tag}/${asset}"
+          digest=$(jq -r --arg n "$asset" '.assets[] | select(.name == $n) | .digest // empty' latest.json)
+          if [[ -n "$digest" ]]; then
+            sha="${digest#sha256:}"
+          else
+            curl -fsSL --retry 3 -o upstream.tar.gz "$url"
+            sha=$(sha256sum upstream.tar.gz | awk '{print $1}')
+            rm -f upstream.tar.gz
+          fi
+          current=$(sed -n 's/^pkgver=//p' PKGBUILD | head -n1)
+          published=false
+          current_re="${current//./\.}"
+          if assets_json=$(gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --json assets 2>/dev/null); then
+            assets_list=$(jq -r '.assets[].name' <<< "$assets_json")
+            if grep -qE "^${PKG_NAME}-([0-9]+\.)?${current_re}-[0-9]+-.*\.pkg\.tar\.zst$" <<< "$assets_list"; then
+              db_url=$(jq -r --arg n "${REPO_NAME}.db.tar.gz" '.assets[] | select(.name == $n) | .url // empty' <<< "$assets_json")
+              if [[ -n "$db_url" ]]; then
+                if db_list=$(curl -fsSL --retry 3 "$db_url" | tar -tzf - 2>/dev/null) && grep -qE "^${PKG_NAME}-([0-9]+:)?${current_re}-[0-9]+/desc$" <<< "$db_list"; then
+                  published=true
+                fi
+              fi
+            fi
+          fi
+          {
+            echo "version=${version}"
+            echo "url=${url}"
+            echo "sha=${sha}"
+          } >> "$GITHUB_OUTPUT"
+          if [[ "$FORCE_BUILD" != "true" && "$version" == "$current" && "$published" == "true" ]]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Update PKGBUILD
+        if: steps.check.outputs.changed == 'true'
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+          URL: ${{ steps.check.outputs.url }}
+          SHA: ${{ steps.check.outputs.sha }}
+        run: |
+          python3 - <<'PY'
+          import os, re
+          from pathlib import Path
+          p = Path("PKGBUILD")
+          t = p.read_text(encoding="utf-8")
+          t = re.sub(r"^pkgver=.*$", f"pkgver={os.environ['VERSION']}", t, count=1, flags=re.M)
+          t = re.sub(r"^pkgrel=.*$", "pkgrel=1", t, count=1, flags=re.M)
+          t = re.sub(r"(?ms)^source=\(.*?^\)", f'source=(\n  "${{_pkgname}}-${{pkgver}}-linux-x86_64.tar.gz::{os.environ["URL"]}"\n)', t, count=1)
+          t = re.sub(r"(?ms)^sha256sums=\(.*?^\)", f"sha256sums=(\n  '{os.environ['SHA']}'\n)", t, count=1)
+          p.write_text(t, encoding="utf-8")
+          PY
+
+      - name: Build di container archlinux:base-devel (user non-root) + repo-add
+        if: steps.check.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+
+          mkdir -p dist
+
+          cat > .build.sh <<'ROOT_SCRIPT'
+          set -euo pipefail
+          pacman -Syu --noconfirm --needed ca-certificates fakeroot 
+          
+          getent group "$HOST_GID" >/dev/null || groupadd -g "$HOST_GID" builder
+          id builder >/dev/null 2>&1 || useradd -m -u "$HOST_UID" -g "$HOST_GID" builder
+          chown -R "$HOST_UID:$HOST_GID" /work
+          su builder -s /bin/bash -c 'export HOME=/home/builder; bash /work/.build-user.sh'
+          ROOT_SCRIPT
+
+          cat > .build-user.sh <<'USER_SCRIPT'
+          set -euo pipefail
+          cd /work
+
+          makepkg --noconfirm --clean --nodeps
+
+          mkdir -p repo
+          
+          mv ./*.pkg.tar.zst repo/
+          cd repo
+
+          repo-add "$REPO_NAME.db.tar.gz" ./*.pkg.tar.zst
+
+          for link in "$REPO_NAME.db" "$REPO_NAME.files"; do
+            if [ -L "$link" ]; then
+              cp -L "$link" "$link.tmp"
+              mv -f "$link.tmp" "$link"
+            fi
+          done
+
+          cp -L ./*.pkg.tar.zst ../dist/
+          cp -L "$REPO_NAME.db" "$REPO_NAME.db.tar.gz" \
+                "$REPO_NAME.files" "$REPO_NAME.files.tar.gz" ../dist/
+          USER_SCRIPT
+
+          chmod +x .build.sh .build-user.sh
+
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/work" \
+            -w /work \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            -e REPO_NAME="$REPO_NAME" \
+            archlinux:base-devel \
+            bash /work/.build.sh
+
+          sudo chown -R "$(id -u):$(id -g)" dist repo 2>/dev/null || true
+          ls -lh dist
+
+      - name: Commit PKGBUILD ke branch main
+        if: steps.check.outputs.changed == 'true'
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          set -euo pipefail
+
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add PKGBUILD
+
+          if git diff --cached --quiet; then
+            echo 'PKGBUILD tidak berubah, tidak ada commit.'
+          else
+            git commit -m "chore: bump artcraft-launcher-bin to ${VERSION}"
+            git push origin HEAD:main
+          fi
+
+      - name: Upload ke release "repo" (tag tetap)
+        if: steps.check.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          if ! gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" \
+              -R "$GITHUB_REPOSITORY" \
+              --title "$RELEASE_TAG" \
+              --target main \
+              --notes "Database dan paket pacman untuk ${REPO_NAME}. Tag ini sengaja tetap agar URL di pacman.conf tidak berubah."
+          fi
+
+          old_assets=$(gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' \
+            | grep -E '\.pkg\.tar\.zst$' || true)
+          if [[ -n "$old_assets" ]]; then
+            while IFS= read -r asset; do
+              echo "Menghapus asset lama: ${asset}"
+              gh release delete-asset "$RELEASE_TAG" "$asset" -R "$GITHUB_REPOSITORY" -y
+            done <<< "$old_assets"
+          fi
+
+          gh release upload "$RELEASE_TAG" \
+            -R "$GITHUB_REPOSITORY" \
+            dist/*.pkg.tar.zst \
+            "dist/${REPO_NAME}.db" \
+            "dist/${REPO_NAME}.db.tar.gz" \
+            "dist/${REPO_NAME}.files" \
+            "dist/${REPO_NAME}.files.tar.gz" \
+            --clobber
+
+          echo "Selesai. https://github.com/${GITHUB_REPOSITORY}/releases/tag/${RELEASE_TAG}"
