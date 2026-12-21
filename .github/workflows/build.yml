@@ -97,11 +97,13 @@ jobs:
           python3 - <<'PY'
           import os, re
           from pathlib import Path
+          pv = "$" + "{pkgver}"
+          pn = "$" + "{_pkgname}"
           p = Path("PKGBUILD")
           t = p.read_text(encoding="utf-8")
           t = re.sub(r"^pkgver=.*$", f"pkgver={os.environ['VERSION']}", t, count=1, flags=re.M)
           t = re.sub(r"^pkgrel=.*$", "pkgrel=1", t, count=1, flags=re.M)
-          t = re.sub(r"(?ms)^source=\(.*?^\)", f'source=(\n  "${{_pkgname}}-${{pkgver}}-linux-x86_64.tar.gz::{os.environ["URL"]}"\n)', t, count=1)
+          t = re.sub(r"(?ms)^source=\(.*?^\)", f'source=(\n  "{pn}-{pv}-linux-x86_64.tar.gz::{os.environ["URL"]}"\n)', t, count=1)
           t = re.sub(r"(?ms)^sha256sums=\(.*?^\)", f"sha256sums=(\n  '{os.environ['SHA']}'\n)", t, count=1)
           p.write_text(t, encoding="utf-8")
           PY
