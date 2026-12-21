@@ -28,10 +28,10 @@ provides=("${_pkgname}=${pkgver}")
 conflicts=("${_pkgname}" "${_pkgname}-git" "${_pkgname}-appimage")
 options=('!strip' '!debug')
 source=(
-  "${_pkgname}-${pkgver}-linux-x86_64.tar.gz::https://github.com/storytold/craft-launcher/releases/download/v${pkgver}/${_pkgname}-${pkgver}-linux-x86_64.tar.gz"
+  "${_pkgname}-${pkgver}-linux-x86_64.tar.gz::https://github.com/storytold/craft-launcher/releases/download/v0.21.0/artcraft-launcher-0.21.0-linux-x86_64.tar.gz"
 )
 sha256sums=(
-  'SKIP'
+  'd9cef6c93b77bafb02ff326ab22d25fb515bf308983ebf2bb3b3c03a4189e774'
 )
 
 package() {
