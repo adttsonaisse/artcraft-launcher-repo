@@ -1,7 +1,7 @@
 # Maintainer: adttsonaisse <adttsonaisse@users.noreply.github.com>
 pkgname=artcraft-launcher-bin
 _pkgname=artcraft-launcher
-pkgver=0.21.0
+pkgver=0.21.1
 pkgrel=1
 pkgdesc='Install, update and launch the Craft App Suite (prebuilt binary)'
 arch=('x86_64')
@@ -28,10 +28,10 @@ provides=("${_pkgname}=${pkgver}")
 conflicts=("${_pkgname}" "${_pkgname}-git" "${_pkgname}-appimage")
 options=('!strip' '!debug')
 source=(
-  "${_pkgname}-${pkgver}-linux-x86_64.tar.gz::https://github.com/storytold/craft-launcher/releases/download/v0.21.0/artcraft-launcher-0.21.0-linux-x86_64.tar.gz"
+  "${_pkgname}-${pkgver}-linux-x86_64.tar.gz::https://github.com/storytold/craft-launcher/releases/download/v0.21.1/artcraft-launcher-0.21.1-linux-x86_64.tar.gz"
 )
 sha256sums=(
-  'd9cef6c93b77bafb02ff326ab22d25fb515bf308983ebf2bb3b3c03a4189e774'
+  'a813c5a6c52d633e453827fe396e78d1185bc70613450de47761988cc836b527'
 )
 
 package() {
